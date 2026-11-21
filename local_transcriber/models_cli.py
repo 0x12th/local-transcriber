@@ -16,7 +16,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     install = commands.add_parser("install", help="Install the fixed, pinned bundle.")
-    install.add_argument("model", choices=("gigaam", "nemotron"))
+    install.add_argument("model", choices=("gigaam", "nemotron", "whisper-mlx"))
+    install.add_argument(
+        "--from-model-dir",
+        type=Path,
+        default=None,
+        metavar="PREPARED_DIR",
+        help=(
+            "WhisperMLX only: import a validated local FP32 bundle without downloading."
+        ),
+    )
     install.add_argument(
         "--model-dir",
         type=Path,
@@ -24,8 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TARGET",
         help=(
             "Installation target (must not exist unless already exact pinned). "
-            "Default: managed cache. Transcription uses the default Nemotron "
-            "location; GigaAM ignores legacy model paths."
+            "Default: managed cache. WhisperMLX and Nemotron transcription use "
+            "their managed locations; GigaAM ignores legacy model paths."
         ),
     )
     return parser
@@ -34,6 +43,26 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.from_model_dir is not None and args.model != "whisper-mlx":
+        parser.error("--from-model-dir is supported only for whisper-mlx")
+    if args.model == "whisper-mlx":
+        from local_transcriber.models.whisper_mlx import (
+            WhisperMLXInstallError,
+            install_whisper_mlx,
+        )
+
+        try:
+            result = install_whisper_mlx(
+                args.model_dir,
+                from_model_dir=args.from_model_dir,
+            )
+        except WhisperMLXInstallError as error:
+            parser.exit(1, f"local-transcriber-model: {error}\n")
+        status = "Already installed" if result.already_installed else "Installed"
+        print(
+            f"{status}: {result.model_dir}\nModel: whisper-mlx turbo; compute: float32"
+        )
+        return
     if args.model == "nemotron":
         from local_transcriber.models.nemotron import (
             NemotronInstallError,

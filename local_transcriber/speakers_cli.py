@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import importlib
 import json
 import math
 import subprocess
@@ -61,16 +62,16 @@ def _transcribe(
     wav: Path, checkpoint: str | Path, device: str,
     language: str | None, initial_prompt: str | None = None,
 ) -> dict[str, Any]:
-    import torch
-    import whisper
-    import whisper.timing
+    torch = importlib.import_module("torch")
+    whisper = importlib.import_module("whisper")
+    timing = importlib.import_module("whisper.timing")
 
     model = whisper.load_model(str(checkpoint), device=device)
-    original_dtw = whisper.timing.dtw
+    original_dtw = timing.dtw
     # This Whisper release moves MPS tensors to float64 before CPU DTW; MPS has
     # no float64. Copy only the alignment matrix to CPU first, not the ASR model.
     alignment = (
-        patch.object(whisper.timing, "dtw", lambda x: original_dtw(x.cpu()))
+        patch.object(timing, "dtw", lambda x: original_dtw(x.cpu()))
         if device == "mps" else nullcontext()
     )
     try:

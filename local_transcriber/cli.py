@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import platform
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +83,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--whisper-model", default="turbo")
     parser.add_argument(
+        "--whisper-backend", choices=("torch", "mlx"), default=None,
+        help=(
+            "Whisper runtime. Defaults to MLX on macOS arm64, otherwise Torch "
+            "(optional whisper extra). MLX supports FP32 turbo only."
+        ),
+    )
+    parser.add_argument(
+        "--mlx-model-dir", type=Path,
+        help=(
+            "Local MLX turbo directory; defaults to the managed model installed "
+            "by `just install-whisper`. No downloads at runtime."
+        ),
+    )
+    parser.add_argument(
         "--diarize", action="store_true",
         help="Label Whisper speakers using an already installed Nemotron 3 model.",
     )
@@ -134,7 +150,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         choices=("auto", "cpu", "cuda", "mps"),
         help=(
-            "Compute device. Whisper auto-selects CUDA, then MPS, then CPU; "
+            "Compute device. MLX accepts auto or mps; Torch auto-selects CUDA, "
+            "then MPS, then CPU (--whisper-backend torch required for "
+            "CPU/CUDA on macOS arm64); "
             "GigaAM accepts auto or cpu and runs on CPU."
         ),
     )
@@ -146,7 +164,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def choose_device(requested: str) -> str:
-    import torch
+    try:
+        torch = importlib.import_module("torch")
+        importlib.import_module("whisper")
+    except ImportError as error:
+        raise ValueError(
+            "Whisper dependencies could not be imported; run "
+            "`uv sync --locked --extra whisper`"
+        ) from error
 
     if requested == "cuda" and not torch.cuda.is_available():
         raise ValueError("CUDA is not available; use --device cpu or --device auto")
@@ -181,7 +206,7 @@ def transcribe(
     device: str,
     initial_prompt: str | None,
 ) -> dict[str, Any]:
-    import whisper
+    whisper = importlib.import_module("whisper")
 
     model = whisper.load_model(model_name, device=device)
     options: dict[str, Any] = {
@@ -261,7 +286,8 @@ def run_metadata(
         requested_device=args.device,
         speaker_count=args.speaker_count,
         initial_prompt=initial_prompt,
-        model_identity=model_identity if args.engine == "gigaam" else None,
+        model_identity=model_identity,
+        whisper_backend=args.whisper_backend if args.engine == "whisper" else None,
     )
 
 
@@ -311,12 +337,48 @@ def main(argv: list[str] | None = None) -> None:
     nemotron: tuple[Path, Path] | None = None
     try:
         if args.engine == "gigaam":
+            if args.whisper_backend == "mlx" or args.mlx_model_dir is not None:
+                raise ValueError("Whisper backend options require --engine whisper")
             if args.diarize:
                 raise ValueError("--diarize is supported only with --engine whisper")
             validate_gigaam_options(args)
             device = "cpu"
         else:
-            device = choose_device(args.device)
+            if args.whisper_backend is None:
+                args.whisper_backend = (
+                    "mlx" if platform.system() == "Darwin"
+                    and platform.machine() == "arm64" else "torch"
+                )
+            if args.whisper_backend == "mlx":
+                from local_transcriber import whisper_mlx
+
+                if args.whisper_model != "turbo":
+                    raise ValueError("MLX requires --whisper-model turbo")
+                if args.device not in ("auto", "mps"):
+                    raise ValueError(
+                        "MLX Whisper supports only --device auto or mps; "
+                        "for CPU/CUDA use --whisper-backend torch "
+                        "and install the optional whisper extra with "
+                        "`uv sync --locked --extra whisper`"
+                    )
+                try:
+                    if args.mlx_model_dir is None:
+                        from local_transcriber.models.whisper_mlx import (
+                            resolve_model_dir,
+                        )
+
+                        args.mlx_model_dir = resolve_model_dir()
+                    whisper_mlx.validate_model(args.mlx_model_dir)
+                except (OSError, ValueError) as error:
+                    raise ValueError(
+                        f"{error}; run `just install-whisper` to install the managed "
+                        "MLX model, or select a valid --mlx-model-dir"
+                    ) from error
+                device = whisper_mlx.choose_device(args.device)
+            else:
+                if args.mlx_model_dir is not None:
+                    raise ValueError("--mlx-model-dir requires --whisper-backend mlx")
+                device = choose_device(args.device)
             if args.diarize:
                 from local_transcriber.models.nemotron import (
                     NemotronInstallError,
@@ -345,7 +407,10 @@ def main(argv: list[str] | None = None) -> None:
                 args.initial_prompt, args.speaker_count, args.prompt_speakers
             )
             language_label = args.language or "auto"
-            configuration = f"{args.whisper_model}, {device}, {language_label}"
+            configuration = (
+                f"{args.whisper_model}, {args.whisper_backend}, "
+                f"{device}, {language_label}"
+            )
             print(f"Transcribing with Whisper ({configuration})...")
             if args.diarize:
                 import tempfile
@@ -355,15 +420,23 @@ def main(argv: list[str] | None = None) -> None:
                 with tempfile.TemporaryDirectory(prefix="speaker-audio-") as directory:
                     wav = Path(directory) / "audio.wav"
                     duration = speakers_cli._decode(input_path, wav)
-                    result = speakers_cli._transcribe(
-                        wav, args.whisper_model, device, args.language, initial_prompt
-                    )
+                    if args.whisper_backend == "mlx":
+                        result = whisper_mlx.transcribe(
+                            wav, args.mlx_model_dir, args.language, initial_prompt,
+                            word_timestamps=True,
+                        )
+                    else:
+                        result = speakers_cli._transcribe(
+                            wav, args.whisper_model, device,
+                            args.language, initial_prompt
+                        )
                     result["duration_seconds"] = duration
                     # Keep the shared WAV alive through Nemotron inference below.
                     raw = TranscriptResult.from_engine_result(result)
                     view = process_transcript(raw, processing_policy(args))
                     metadata = run_metadata(
-                        input_path, args, initial_prompt, device, started_at
+                        input_path, args, initial_prompt, device, started_at,
+                        model_identity=result.get("model_identity"),
                     )
                     assert nemotron is not None
                     speaker_md, turns_json, diarization_error = (
@@ -397,13 +470,18 @@ def main(argv: list[str] | None = None) -> None:
                     )
                     raise SystemExit(1)
                 return
-            result = transcribe(
-                input_path,
-                args.whisper_model,
-                args.language,
-                device,
-                initial_prompt,
-            )
+            if args.whisper_backend == "mlx":
+                result = whisper_mlx.transcribe(
+                    input_path, args.mlx_model_dir, args.language, initial_prompt
+                )
+            else:
+                result = transcribe(
+                    input_path,
+                    args.whisper_model,
+                    args.language,
+                    device,
+                    initial_prompt,
+                )
 
         raw = TranscriptResult.from_engine_result(result)
         view = process_transcript(raw, processing_policy(args))

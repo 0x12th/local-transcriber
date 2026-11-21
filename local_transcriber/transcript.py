@@ -55,6 +55,7 @@ class RunMetadata:
     initial_prompt: str | None = None
     # Populated by a verified model loader, never inferred from a directory name.
     model_identity: dict[str, Any] | None = None
+    whisper_backend: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model_identity", deepcopy(self.model_identity))

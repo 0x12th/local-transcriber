@@ -66,6 +66,7 @@ main(sys.argv[1:])
             (["--help"], 0, "install"),
             (["install", "--help"], 0, "--model-dir"),
             (["install", "gigaam", "--help"], 0, "managed cache"),
+            (["install", "whisper-mlx", "--help"], 0, "--from-model-dir"),
             ([], 2, "required"),
             (["install"], 2, "required"),
             (["remove", "gigaam"], 2, "invalid choice"),
@@ -77,11 +78,15 @@ main(sys.argv[1:])
             with self.subTest(args=args):
                 result = subprocess.run(
                     [sys.executable, "-S", "-c", script, *args],
-                    capture_output=True, text=True, check=False, timeout=15,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
                 )
                 self.assertEqual(result.returncode, expected_code, result.stderr)
-                self.assertIn(message, result.stdout if expected_code == 0
-                              else result.stderr)
+                self.assertIn(
+                    message, result.stdout if expected_code == 0 else result.stderr
+                )
                 self.assertNotIn("Traceback", result.stderr)
 
     def test_preflight_opts_out_before_first_runtime_import(self):
@@ -125,8 +130,12 @@ assert runtime.tokenizer_paths == []
                     if inherited is not None:
                         env["ORT_DISABLE_TELEMETRY"] = inherited
                     result = subprocess.run(
-                        [sys.executable, "-B", "-c", script, runtime], env=env,
-                        capture_output=True, text=True, check=False, timeout=15,
+                        [sys.executable, "-B", "-c", script, runtime],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=15,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if runtime == "missing":
@@ -164,7 +173,10 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {
     root = Path(directory)
     source = root / 'synthetic.wav'
     source.write_bytes(b'not audio; fake Whisper boundary')
-    cli.main([str(source), '--device', 'cpu', '--out-dir', str(root / 'out')])
+    cli.main([
+        str(source), '--whisper-backend', 'torch', '--device', 'cpu',
+        '--out-dir', str(root / 'out'),
+    ])
 whisper.load_model.assert_called_once_with('turbo', device='cpu')
 model.transcribe.assert_called_once()
 assert 'onnxruntime' not in sys.modules
@@ -173,16 +185,61 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
         result = subprocess.run(
             [sys.executable, "-B", "-S", "-c", script],
             env={**os.environ, "ORT_DISABLE_TELEMETRY": "0"},
-            capture_output=True, text=True, check=False, timeout=15,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Transcribing with Whisper", result.stdout)
 
+    def test_whisper_mlx_target_import_and_status(self):
+        from types import SimpleNamespace
+
+        from local_transcriber.models import whisper_mlx as mlx
+
+        target, source = Path("target"), Path("prepared")
+        with patch.object(mlx, "install_whisper_mlx") as install:
+            for repeated in (False, True):
+                install.return_value = SimpleNamespace(
+                    model_dir=target, already_installed=repeated
+                )
+                code, out, err = self.invoke(
+                    "install",
+                    "whisper-mlx",
+                    "--model-dir",
+                    str(target),
+                    "--from-model-dir",
+                    str(source),
+                )
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("Already installed" if repeated else "Installed", out)
+                self.assertIn("float32", out)
+                install.assert_called_with(target, from_model_dir=source)
+            code, out, err = self.invoke("install", "whisper-mlx")
+            self.assertEqual((code, err), (0, ""))
+            install.assert_called_with(None, from_model_dir=None)
+            install.side_effect = mlx.WhisperMLXInstallError("source corrupted")
+            code, out, err = self.invoke("install", "whisper-mlx")
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("source corrupted", err)
+            self.assertNotIn("Traceback", err)
+
+    def test_prepared_option_is_whisper_only(self):
+        for model in ("gigaam", "nemotron"):
+            code, out, err = self.invoke(
+                "install", model, "--from-model-dir", "prepared"
+            )
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("only for whisper-mlx", err)
+
     def test_parser_install_target(self):
         parser = models_cli.build_parser()
         default = parser.parse_args(["install", "gigaam"])
-        self.assertEqual((default.command, default.model, default.model_dir),
-                         ("install", "gigaam", None))
+        self.assertEqual(
+            (default.command, default.model, default.model_dir),
+            ("install", "gigaam", None),
+        )
         explicit = parser.parse_args(["install", "gigaam", "--model-dir", "~/my model"])
         self.assertEqual(explicit.model_dir, Path("~/my model"))
 
@@ -192,27 +249,38 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory).resolve() / "actual-model"
             metadata = mv.ModelMetadata(target, (), "pinned", True, ())
-            targets = (([], None),
-                       (["--model-dir", "~/my model"], Path("~/my model")))
+            targets = (([], None), (["--model-dir", "~/my model"], Path("~/my model")))
             for options, expected in targets:
                 for already_installed in (False, True):
                     with (
                         self.subTest(options=options, already=already_installed),
                         patch.dict(os.environ, {"GIGAAM_MODEL_DIR": "/ignored-env"}),
-                        patch.object(mi, "install_model", return_value=mi.InstallResult(
-                            target, metadata, already_installed
-                        )) as install,
-                        patch.object(mv, "resolve_model_dir",
-                                     side_effect=AssertionError("ASR resolver used")),
-                        patch.object(mv, "load_model_directory",
-                                     side_effect=AssertionError("Duplicate loading")),
+                        patch.object(
+                            mi,
+                            "install_model",
+                            return_value=mi.InstallResult(
+                                target, metadata, already_installed
+                            ),
+                        ) as install,
+                        patch.object(
+                            mv,
+                            "resolve_model_dir",
+                            side_effect=AssertionError("ASR resolver used"),
+                        ),
+                        patch.object(
+                            mv,
+                            "load_model_directory",
+                            side_effect=AssertionError("Duplicate loading"),
+                        ),
                     ):
                         code, out, err = self.invoke("install", "gigaam", *options)
                         self.assertEqual((code, err), (0, ""))
                         self.assertIn(str(target), out)
                         self.assertIn("Profile: v3_e2e_rnnt; verification: pinned", out)
-                        self.assertIn("Already installed:" if already_installed
-                                      else "Installed:", out)
+                        self.assertIn(
+                            "Already installed:" if already_installed else "Installed:",
+                            out,
+                        )
                         install.assert_called_once_with(expected)
 
     def test_missing_or_broken_extra_fails_before_install_with_setup_instruction(self):
@@ -220,8 +288,10 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
             ModuleNotFoundError(f"No module named '{name}'", name=name)
             for name in ("numpy", "onnxruntime", "sentencepiece", "yaml")
         ]
-        errors += [ImportError("transitive dependency is broken"),
-                   OSError("native library could not be loaded")]
+        errors += [
+            ImportError("transitive dependency is broken"),
+            OSError("native library could not be loaded"),
+        ]
         for error in errors:
             with (
                 self.subTest(error=error),
@@ -258,8 +328,11 @@ with patch.object(mi, 'install_model', return_value=mi.InstallResult(
 install.assert_called_once_with(None)
 """
         result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True,
-            text=True, check=False, timeout=15,
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Already installed: /synthetic-model", result.stdout)
@@ -267,9 +340,18 @@ install.assert_called_once_with(None)
 
     def test_base_environment_install_reports_missing_extra_without_traceback(self):
         result = subprocess.run(
-            [sys.executable, "-S", "-m", "local_transcriber.models_cli",
-             "install", "gigaam"],
-            capture_output=True, text=True, check=False, timeout=15,
+            [
+                sys.executable,
+                "-S",
+                "-m",
+                "local_transcriber.models_cli",
+                "install",
+                "gigaam",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
         )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("uv sync --locked --extra gigaam", result.stderr)
@@ -289,8 +371,9 @@ install.assert_called_once_with(None)
         for reason in reasons:
             with (
                 self.subTest(reason=reason),
-                patch.object(mi, "install_model",
-                             side_effect=mi.ModelInstallError(reason)) as install,
+                patch.object(
+                    mi, "install_model", side_effect=mi.ModelInstallError(reason)
+                ) as install,
             ):
                 code, out, err = self.invoke(
                     "install", "gigaam", "--model-dir", "target"
@@ -303,20 +386,28 @@ install.assert_called_once_with(None)
     def test_real_installer_through_cli_install_and_repeat_with_fake_bundle(self):
         contents = {f.name: f"synthetic {f.name}".encode() for f in mv.BUNDLE.files}
         contents["v3_e2e_rnnt.yaml"] = yaml.safe_dump(CONFIG).encode()
-        data = archive_bytes([member(f"gigaam-v3-onnx-int8/{name}", value)
-                              for name, value in contents.items()])
+        data = archive_bytes(
+            [
+                member(f"gigaam-v3-onnx-int8/{name}", value)
+                for name, value in contents.items()
+            ]
+        )
         spec = replace(
-            mv.BUNDLE, archive_size_bytes=len(data),
+            mv.BUNDLE,
+            archive_size_bytes=len(data),
             archive_sha256=hashlib.sha256(data).hexdigest(),
-            files=tuple(mv.FileSpec(name, len(value), hashlib.sha256(value).hexdigest())
-                        for name, value in contents.items()),
+            files=tuple(
+                mv.FileSpec(name, len(value), hashlib.sha256(value).hexdigest())
+                for name, value in contents.items()
+            ),
         )
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(mv, "BUNDLE", spec),
             FakeRuntime().installed() as runtime,
-            patch.object(mi, "urlopen",
-                         return_value=FakeResponse(data, [])) as transport,
+            patch.object(
+                mi, "urlopen", return_value=FakeResponse(data, [])
+            ) as transport,
         ):
             target = Path(directory).resolve() / "installed"
             args = ("install", "gigaam", "--model-dir", str(target))
@@ -326,16 +417,22 @@ install.assert_called_once_with(None)
             self.assertIn("verification: pinned", out)
             self.assertEqual(len(runtime.session_calls), 3)
             self.assertEqual(len(runtime.tokenizer_paths), 1)
-            before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
-                      for p in target.iterdir()}
+            before = {
+                p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in target.iterdir()
+            }
             code, out, err = self.invoke(*args)
             self.assertEqual((code, err), (0, ""))
             self.assertIn(f"Already installed: {target}", out)
             self.assertEqual(len(runtime.session_calls), 6)
             self.assertEqual(len(runtime.tokenizer_paths), 2)
             transport.assert_called_once()
-            self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
-                                      for p in target.iterdir()})
+            self.assertEqual(
+                before,
+                {
+                    p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in target.iterdir()
+                },
+            )
             self.assertEqual(set(before), set(contents) | {"model-manifest.json"})
             self.assertEqual(list(target.parent.iterdir()), [target])
             self.assertFalse(any(runtime.runs.values()))

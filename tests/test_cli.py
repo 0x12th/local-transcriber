@@ -4,9 +4,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-import torch
+from local_transcriber import cli
 
 
 class CliContractTest(unittest.TestCase):
@@ -40,7 +44,9 @@ class CliContractTest(unittest.TestCase):
                     "args = cli.parse_args(['install']); "
                     "assert args.input == Path('install'); "
                     "assert args.engine == 'whisper'; "
-                    "assert not {'torch', 'whisper', 'onnxruntime', 'numpy', 'yaml', "
+                    "assert args.whisper_backend is None; "
+                    "assert not {'torch', 'whisper', 'mlx', 'mlx_whisper', "
+                    "'onnxruntime', 'numpy', 'yaml', "
                     "'sentencepiece', 'local_transcriber.models.installer', "
                     "'local_transcriber.models.validation'} & sys.modules.keys(); "
                     "cli.main(['--help'])"
@@ -56,6 +62,7 @@ class CliContractTest(unittest.TestCase):
         script = """
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import local_transcriber.cli as cli
@@ -70,10 +77,25 @@ with (
     ) as network,
 ):
     engine_type.return_value.model_dir = Path("/model")
+    engine_type.return_value.model_identity = None
     engine_type.return_value.transcribe_result.return_value = TranscriptResult(
         [], "ru", 0.0
     )
     cli.transcribe_gigaam(Path("audio.wav"), Path("/model"))
+    with (
+        TemporaryDirectory() as directory,
+        patch.object(cli.platform, "system", return_value="Darwin"),
+        patch.object(cli.platform, "machine", return_value="arm64"),
+        patch.dict(sys.modules, {
+            "torch": None, "whisper": None, "mlx": None, "mlx_whisper": None,
+            "local_transcriber.whisper_mlx": None,
+            "local_transcriber.models.whisper_mlx": None,
+        }),
+    ):
+        source = Path(directory) / "audio.wav"
+        source.write_bytes(b"mocked inference")
+        cli.main([str(source), "--engine", "gigaam",
+                  "--out-dir", str(Path(directory) / "out")])
 network.assert_not_called()
 assert not {
     "torch", "whisper", "local_transcriber.models.installer",
@@ -88,6 +110,32 @@ assert not {
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_missing_whisper_extra_has_actionable_error_before_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "recording.wav"
+            source.write_bytes(b"must not reach audio decoding")
+            output = root / "results"
+            for missing in ("torch", "whisper"):
+                script = (
+                    "import sys; from types import ModuleType; "
+                    "from local_transcriber.cli import main; "
+                    "sys.modules['torch'] = ModuleType('torch'); "
+                    "sys.modules['whisper'] = ModuleType('whisper'); "
+                    f"sys.modules[{missing!r}] = None; "
+                    f"main([{str(source)!r}, '--whisper-backend', 'torch', "
+                                        f"'--out-dir', {str(output)!r}])"
+                )
+                with self.subTest(missing=missing):
+                    result = subprocess.run(
+                        [sys.executable, "-c", script], capture_output=True,
+                        text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--extra whisper", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse(output.exists())
+
     def test_rejects_non_positive_speaker_count(self) -> None:
         result = self.run_cli("recording.m4a", "--speaker-count", "0")
 
@@ -101,13 +149,20 @@ assert not {
             source.write_bytes(b"not audio: must not reach Whisper")
             target = root / "recording.json"
             target.write_text("previous result")
-            result = self.run_cli(
-                str(source), "--device", "cpu", "--out-dir", str(target)
-            )
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("error:", result.stderr)
-            self.assertNotIn("Traceback", result.stderr)
-            self.assertNotIn("Transcribing", result.stdout)
+            with (
+                patch.object(cli, "choose_device", return_value="cpu"),
+                patch.object(cli, "transcribe") as transcribe,
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                cli.main([
+                    str(source), "--whisper-backend", "torch", "--device", "cpu",
+                    "--out-dir", str(target),
+                ])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("error:", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            transcribe.assert_not_called()
             self.assertEqual(target.read_text(), "previous result")
 
     def test_overwrite_option_is_removed(self) -> None:
@@ -119,20 +174,30 @@ assert not {
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "recording.wav"
             source.write_bytes(b"not audio: must not reach Whisper")
-            for device, available in (
-                ("cuda", torch.cuda.is_available()),
-                ("mps", torch.backends.mps.is_available()),
-            ):
-                if available:
-                    continue
-                with self.subTest(device=device):
-                    result = self.run_cli(
-                        str(source), "--device", device, "--out-dir", directory
-                    )
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn("not available", result.stderr)
-                    self.assertNotIn("Traceback", result.stderr)
-                    self.assertNotIn("Transcribing", result.stdout)
+            fake_torch = SimpleNamespace(
+                cuda=SimpleNamespace(is_available=lambda: False),
+                backends=SimpleNamespace(
+                    mps=SimpleNamespace(is_available=lambda: False),
+                ),
+            )
+            for device in ("cuda", "mps"):
+                with (
+                    self.subTest(device=device),
+                    patch.dict(sys.modules, {
+                        "torch": fake_torch, "whisper": SimpleNamespace(),
+                    }),
+                    patch.object(cli, "transcribe") as transcribe,
+                    redirect_stderr(StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    cli.main([
+                        str(source), "--whisper-backend", "torch", "--device", device,
+                        "--out-dir", directory,
+                    ])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("not available", stderr.getvalue())
+                self.assertNotIn("Traceback", stderr.getvalue())
+                transcribe.assert_not_called()
 
     def test_rejects_negative_merge_gap(self) -> None:
         result = self.run_cli("recording.m4a", "--merge-gap-seconds", "-0.1")

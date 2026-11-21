@@ -8,15 +8,21 @@ from pathlib import Path
 
 import numpy as np
 
+from local_transcriber.audio import normalize_and_find_silences
 from local_transcriber.gigaam.audio import (
     MAX_CHUNK_SAMPLES,
     SAMPLE_RATE,
-    _duration,
+    SILENCE_DB,
+    SILENCE_MIN,
     _read_wav,
-    _run_ffmpeg,
     _wav_frame_count,
     chunk_sample_bounds,
-    find_silences,
+)
+from local_transcriber.gigaam.audio import (
+    _run_ffmpeg as _run_ffmpeg,
+)
+from local_transcriber.gigaam.audio import (
+    find_silences as find_silences,
 )
 from local_transcriber.gigaam.features import Features
 from local_transcriber.models.validation import (
@@ -86,24 +92,20 @@ class GigaAMEngine:
         label = np.array([[self.blank_id]], dtype=np.int64)
         hidden = np.zeros((self.pred_layers, 1, self.pred_hidden), dtype=dtype)
         cell = np.zeros_like(hidden)
-        started = False
+        cached = None
 
         for frame_index in range(min(encoded_length, encoded.shape[2])):
             frame = encoded[:, :, frame_index : frame_index + 1]
             for _ in range(MAX_SYMBOLS_PER_FRAME):
-                if started:
-                    args = [label, hidden, cell]
-                else:
-                    args = [
-                        np.array([[self.blank_id]], dtype=np.int64),
-                        np.zeros_like(hidden),
-                        np.zeros_like(cell),
-                    ]
-                prediction, next_hidden, next_cell = self.decoder.run(
-                    ["dec", "ho", "co"],
-                    {"x": args[0], "hi": args[1], "ci": args[2]},
-                )
-                prediction = np.asarray(prediction, dtype=dtype)
+                if cached is None:
+                    prediction, next_hidden, next_cell = self.decoder.run(
+                        ["dec", "ho", "co"],
+                        {"x": label, "hi": hidden, "ci": cell},
+                    )
+                    cached = (
+                        np.asarray(prediction, dtype=dtype), next_hidden, next_cell
+                    )
+                prediction, next_hidden, next_cell = cached
                 output = self.joint.run(
                     ["joint"],
                     {"enc": frame, "dec": prediction.swapaxes(1, 2)},
@@ -116,7 +118,8 @@ class GigaAMEngine:
                 label = np.array([[token]], dtype=np.int64)
                 hidden = np.asarray(next_hidden, dtype=dtype)
                 cell = np.asarray(next_cell, dtype=dtype)
-                started = True
+                # Every emission advances predictor state, even for a repeated ID.
+                cached = None
         return hypothesis
 
     def transcribe(self, input_path: Path) -> list[GigaAMSegment]:
@@ -129,23 +132,20 @@ class GigaAMEngine:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             wav_path = root / "input.wav"
-            _run_ffmpeg(
-                "-i",
-                str(input_path),
-                "-ac",
-                "1",
-                "-ar",
-                str(SAMPLE_RATE),
-                str(wav_path),
+            silences = normalize_and_find_silences(
+                input_path,
+                wav_path,
+                sample_rate=SAMPLE_RATE,
+                silence_db=SILENCE_DB,
+                silence_min_seconds=SILENCE_MIN,
+                audio_stream="auto",
+                reset_timestamps=True,
             )
-            _duration(wav_path)
             total_samples = _wav_frame_count(wav_path)
             silence_samples = (
                 []
                 if total_samples <= MAX_CHUNK_SAMPLES
-                else [
-                    round(point * SAMPLE_RATE) for point in find_silences(wav_path)
-                ]
+                else [round(point * SAMPLE_RATE) for point in silences]
             )
             bounds = chunk_sample_bounds(total_samples, silence_samples)
             segments: list[GigaAMSegment] = []

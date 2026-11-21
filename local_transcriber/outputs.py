@@ -109,6 +109,8 @@ def serialize_transcript(
         payload["duration_seconds"] = result.duration_seconds
     if metadata.model_identity is not None:
         payload["model_identity"] = metadata.model_identity
+    if metadata.engine == "whisper" and metadata.whisper_backend == "mlx":
+        payload["whisper_backend"] = "mlx"
     if diarization_status is not None:
         payload["diarization_status"] = diarization_status
     if debug:

@@ -96,3 +96,39 @@ The installer builds [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp
 from source revision `97a15afa5caa9bce5baaa86c1184103877af4101`, with its
 pinned ggml submodule. Its source is Apache-2.0 and includes additional
 third-party notices. This project does not redistribute the model or runtime.
+
+## MLX Whisper and turbo alignment metadata
+
+`benchmarks/prepare_mlx.py` adapts the parameter-name/layout mapping from
+[Apple's MLX Whisper converter](https://github.com/ml-explore/mlx-examples/blob/796f5b53cab69a3d48a44233ce21aae889e94a08/whisper/convert.py).
+`local_transcriber/whisper_mlx.py` includes the turbo alignment-head metadata from
+[OpenAI Whisper v20250625](https://github.com/openai/whisper/blob/v20250625/whisper/__init__.py).
+The MLX runtime and model weights are installed separately; they are not bundled
+with this project. The managed installer promotes the pinned
+[MLX community turbo checkpoint](https://huggingface.co/mlx-community/whisper-large-v3-turbo/tree/a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb)
+from F16 storage to F32. The corresponding source material uses these terms:
+
+```text
+MIT License
+
+Copyright © 2023 Apple Inc.
+Copyright (c) 2022 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

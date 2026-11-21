@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
-
-import torch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import local_transcriber.cli as cli
 from local_transcriber.cli import (
@@ -113,19 +113,29 @@ class ProcessingTest(unittest.TestCase):
                 self.assertEqual(build_initial_prompt(prompt, count, enabled), expected)
 
     def test_device_selection_matches_available_hardware(self) -> None:
-        cuda = torch.cuda.is_available()
-        mps = torch.backends.mps.is_available()
-        self.assertEqual(choose_device("cpu"), "cpu")
-        self.assertEqual(
-            choose_device("auto"), "cuda" if cuda else "mps" if mps else "cpu"
-        )
-        for device, available in [("cuda", cuda), ("mps", mps)]:
-            with self.subTest(device=device):
-                if available:
-                    self.assertEqual(choose_device(device), device)
-                else:
-                    with self.assertRaisesRegex(ValueError, "not available"):
-                        choose_device(device)
+        for cuda, mps in ((False, False), (False, True), (True, False), (True, True)):
+            fake_torch = SimpleNamespace(
+                cuda=SimpleNamespace(is_available=Mock(return_value=cuda)),
+                backends=SimpleNamespace(
+                    mps=SimpleNamespace(is_available=Mock(return_value=mps)),
+                ),
+            )
+            with (
+                self.subTest(cuda=cuda, mps=mps),
+                patch.dict(sys.modules, {
+                    "torch": fake_torch, "whisper": SimpleNamespace(),
+                }),
+            ):
+                self.assertEqual(choose_device("cpu"), "cpu")
+                self.assertEqual(
+                    choose_device("auto"), "cuda" if cuda else "mps" if mps else "cpu"
+                )
+                for device, available in [("cuda", cuda), ("mps", mps)]:
+                    if available:
+                        self.assertEqual(choose_device(device), device)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "not available"):
+                            choose_device(device)
 
 
 class OutputTest(unittest.TestCase):
@@ -327,7 +337,7 @@ class EngineDispatchTest(unittest.TestCase):
         json_path = next(self.out.rglob("transcript.json"))
         return json.loads(json_path.read_text()), json_path.parent
 
-    def test_default_dispatches_only_whisper_and_preserves_metadata(self) -> None:
+    def test_explicit_torch_dispatch_preserves_legacy_metadata(self) -> None:
         result = {
             "language": "ru",
             "segments": [
@@ -341,6 +351,7 @@ class EngineDispatchTest(unittest.TestCase):
             ],
         }
         with (
+            patch.object(cli, "choose_device", return_value="cpu"),
             patch.object(cli, "transcribe", return_value=result) as whisper,
             patch.object(
                 cli,
@@ -352,6 +363,8 @@ class EngineDispatchTest(unittest.TestCase):
             cli.main(
                 [
                     str(self.source),
+                    "--whisper-backend",
+                    "torch",
                     "--device",
                     "cpu",
                     "--out-dir",
@@ -463,7 +476,11 @@ class EngineDispatchTest(unittest.TestCase):
         raw = TranscriptResult(
             [{"start": 0.0, "end": 24.0, "text": "speech"}], "ru", 30.125
         )
-        with patch("local_transcriber.gigaam.GigaAMEngine") as engine_type:
+        engine_type = Mock()
+        fake_gigaam = SimpleNamespace(
+            GigaAMEngine=engine_type, MODEL_NAME="v3_e2e_rnnt",
+        )
+        with patch.dict(sys.modules, {"local_transcriber.gigaam": fake_gigaam}):
             engine = engine_type.return_value
             engine.model_dir = self.root / "model"
             engine.transcribe_result.return_value = raw
@@ -478,7 +495,10 @@ class EngineDispatchTest(unittest.TestCase):
         self.assertEqual(profile, "v3_e2e_rnnt")
 
     def test_whisper_prompt_and_cuda_options_remain_unchanged(self) -> None:
-        with patch("whisper.load_model") as load_model:
+        load_model = Mock()
+        with patch.dict(sys.modules, {
+            "whisper": SimpleNamespace(load_model=load_model),
+        }):
             model = load_model.return_value
             model.transcribe.return_value = {"language": "ru", "segments": []}
             result = cli.transcribe(self.source, "turbo", "ru", "cuda", "Terms")
@@ -498,7 +518,9 @@ class EngineDispatchTest(unittest.TestCase):
         ):
             with (
                 self.subTest(error=error),
-                patch("local_transcriber.gigaam.GigaAMEngine", side_effect=error),
+                patch.dict(sys.modules, {"local_transcriber.gigaam": SimpleNamespace(
+                    GigaAMEngine=Mock(side_effect=error), MODEL_NAME="v3_e2e_rnnt",
+                )}),
                 self.assertRaisesRegex(
                     ValueError, "uv sync --locked --extra gigaam"
                 ),

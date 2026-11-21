@@ -5,9 +5,9 @@ set positional-arguments
 default:
     @just --list
 
-# Install locked dependencies, including GigaAM and development tools (may use network).
+# Install MLX Whisper, GigaAM and development tools, without Torch (may use network).
 dev *args:
-    env -u VIRTUAL_ENV uv sync --locked --extra gigaam --group dev "$@"
+    env -u VIRTUAL_ENV uv sync --locked --extra whisper-mlx --extra gigaam --group dev "$@"
 
 # Run all tests, or pass unittest arguments (e.g. tests.test_gigaam -v).
 test *args="discover":
@@ -28,11 +28,19 @@ check: lint typecheck test
 build *args:
     env -u VIRTUAL_ENV uv build "$@"
 
+# Install MLX Whisper by default; use `setup whisper` for legacy Torch or `setup gigaam` for GigaAM only.
+setup engine="whisper-mlx" *args:
+    shift; env -u VIRTUAL_ENV uv sync --locked --extra '{{engine}}' --no-default-groups "$@"
+
 # Explicitly install the pinned GigaAM model (may use network).
 install-gigaam *args:
     env -u VIRTUAL_ENV .venv/bin/local-transcriber-model install gigaam "$@"
 
-# Run the transcription CLI; Whisper remains the default engine.
+# Install the native MLX Whisper model; optionally import with --from-model-dir.
+install-whisper *args:
+    env -u VIRTUAL_ENV .venv/bin/local-transcriber-model install whisper-mlx "$@"
+
+# Run the transcription CLI without environment synchronization.
 transcribe +args:
     env -u VIRTUAL_ENV .venv/bin/local-transcriber "$@"
 

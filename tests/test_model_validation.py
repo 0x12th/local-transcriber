@@ -121,6 +121,8 @@ class FakeSession:
             assert feeds["x"].shape == (1, 1)
             assert feeds["x"].dtype == np.int64
             assert feeds["hi"].shape == feeds["ci"].shape == (1, 1, 320)
+            # Predictor output depends on state, not the number of evaluations.
+            count = 1 if not feeds["hi"].any() else int(feeds["hi"][0, 0, 0]) - 99
             values = {
                 "dec": np.full((1, 1, 320), 20 + count, dtype=np.float32),
                 "ho": np.full((1, 1, 320), 100 + count, dtype=np.float32),
@@ -129,8 +131,9 @@ class FakeSession:
         else:
             assert set(feeds) == {"enc", "dec"}
             np.testing.assert_array_equal(feeds["enc"], np.full((1, 768, 1), 11))
+            emissions = sum(t != 1024 for t in self.runtime.tokens[: count - 1])
             np.testing.assert_array_equal(
-                feeds["dec"], np.full((1, 320, 1), 20 + count)
+                feeds["dec"], np.full((1, 320, 1), 21 + emissions)
             )
             logits = np.zeros((1, 1, 1, 1025), dtype=np.float32)
             logits[0, 0, 0, self.runtime.tokens[count - 1]] = 1
@@ -744,12 +747,12 @@ class ModelValidationTest(unittest.TestCase):
             )
             self.assertEqual(hashes.call_count, 5)
         calls = self.runtime.runs["decoder"]
-        self.assertEqual([int(c[2]["x"][0, 0]) for c in calls], [1024, 7, 7, 8])
+        self.assertEqual([int(c[2]["x"][0, 0]) for c in calls], [1024, 7, 8])
         self.assertEqual(
-            [float(c[2]["hi"][0, 0, 0]) for c in calls], [0, 101, 101, 103]
+            [float(c[2]["hi"][0, 0, 0]) for c in calls], [0, 101, 102]
         )
         self.assertEqual(
-            [float(c[2]["ci"][0, 0, 0]) for c in calls], [0, 201, 201, 203]
+            [float(c[2]["ci"][0, 0, 0]) for c in calls], [0, 201, 202]
         )
         self.assertEqual(self.runtime.decoded, [(id(engine.tokenizer), [7, 8])])
         for role in SIGNATURES:

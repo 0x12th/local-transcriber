@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,8 @@ from local_transcriber.gigaam import (
     MAX_CHUNK,
     MAX_CHUNK_SAMPLES,
     SAMPLE_RATE,
+    SILENCE_DB,
+    SILENCE_MIN,
     Features,
     GigaAMEngine,
     chunk_bounds,
@@ -289,6 +292,36 @@ class FeatureTest(unittest.TestCase):
         self.assertEqual(actual.dtype, np.float32)
         np.testing.assert_allclose(actual, np.log(np.float32(1e-9)), rtol=1e-6)
 
+    def test_strided_frames_match_indexed_reference_without_mutating_audio(self):
+        rng = np.random.default_rng(42)
+        for center in (False, True):
+            config = {"preprocessor": {**PROFILE_CONFIG["preprocessor"],
+                                       "center": center}}
+            features = Features(config)
+            for samples in (0, 1, 319, 320, 479, 480, 384_000):
+                audio = rng.standard_normal(max(1, samples * 2)).astype(np.float32)
+                audio = audio[: samples * 2 : 2]  # Also exercise noncontiguous PCM.
+                before = audio.copy()
+                padded = audio
+                if center and samples:
+                    padded = np.pad(audio, (160, 160), mode="reflect")
+                count = max(0, (len(padded) - 320) // 160 + 1)
+                if count:
+                    indices = np.arange(320)[None, :] + 160 * np.arange(count)[:, None]
+                    frames = (padded[indices] * features.window[None, :]).astype(
+                        np.float32
+                    )
+                    spectrum = (np.abs(np.fft.rfft(frames, axis=1)) ** 2).astype(
+                        np.float32
+                    )
+                    reference = np.log(np.clip(spectrum @ features.filterbank,
+                                               1e-9, 1e9)).T[None, :, :]
+                else:
+                    reference = np.empty((1, 64, 0), dtype=np.float32)
+                with self.subTest(center=center, samples=samples):
+                    np.testing.assert_array_equal(features(audio), reference)
+                    np.testing.assert_array_equal(audio, before)
+
     def test_synthetic_waveform_matches_pinned_preprocessing(self) -> None:
         wave = np.sin(
             2
@@ -395,24 +428,22 @@ class BatchTranscriptionTest(unittest.TestCase):
         reported_duration: float | None = None,
     ) -> tuple[list, Mock, Mock, Mock]:
         engine = object.__new__(GigaAMEngine)
-        engine.transcribe_wave = Mock(
-            side_effect=lambda audio: f"samples-{len(audio)}"
-        )
+        engine.transcribe_wave = Mock(side_effect=lambda audio: f"samples-{len(audio)}")
 
-        def convert(*args: str) -> None:
+        def convert(input_path: Path, destination: Path, **kwargs) -> list[float]:
+            self.assertEqual(input_path, source)
             self.assertEqual(
-                args,
-                (
-                    "-i",
-                    str(source),
-                    "-ac",
-                    "1",
-                    "-ar",
-                    str(SAMPLE_RATE),
-                    args[-1],
-                ),
+                kwargs,
+                {
+                    "sample_rate": SAMPLE_RATE,
+                    "silence_db": SILENCE_DB,
+                    "silence_min_seconds": SILENCE_MIN,
+                    "audio_stream": "auto",
+                    "reset_timestamps": True,
+                },
             )
-            write_wav(Path(args[-1]), np.zeros(total_samples, dtype=np.int16))
+            write_wav(destination, np.zeros(total_samples, dtype=np.int16))
+            return silences
 
         converter = Mock(side_effect=convert)
         duration = Mock(
@@ -422,11 +453,13 @@ class BatchTranscriptionTest(unittest.TestCase):
                 else reported_duration
             )
         )
-        silence_detector = Mock(return_value=silences)
+        silence_detector = Mock()
         with (
-            patch("local_transcriber.gigaam.engine._run_ffmpeg", converter),
-            patch("local_transcriber.gigaam.engine._duration", duration),
-            patch("local_transcriber.gigaam.engine.find_silences", silence_detector),
+            patch(
+                "local_transcriber.gigaam.engine.normalize_and_find_silences", converter
+            ),
+            patch("local_transcriber.gigaam.audio._duration", duration),
+            patch("local_transcriber.gigaam.audio.find_silences", silence_detector),
         ):
             segments = engine.transcribe(source)
         return segments, converter, duration, silence_detector
@@ -459,8 +492,8 @@ class BatchTranscriptionTest(unittest.TestCase):
                     ],
                 )
                 converter.assert_called_once()
-                duration.assert_called_once()
-                silence_detector.assert_called_once()
+                duration.assert_not_called()
+                silence_detector.assert_not_called()
 
     def test_full_result_duration_uses_wav_frames_even_without_speech(self) -> None:
         cases = [
@@ -475,19 +508,27 @@ class BatchTranscriptionTest(unittest.TestCase):
                 engine = object.__new__(GigaAMEngine)
                 engine.transcribe_wave = Mock(side_effect=texts)
 
-                def convert(*args: str, frames: int = total_samples) -> None:
-                    write_wav(Path(args[-1]), np.zeros(frames, dtype=np.int16))
+                def convert(
+                    source: Path,
+                    destination: Path,
+                    *,
+                    frames: int = total_samples,
+                    **kwargs,
+                ) -> list[float]:
+                    write_wav(destination, np.zeros(frames, dtype=np.int16))
+                    return []
 
                 with (
                     patch(
-                        "local_transcriber.gigaam.engine._run_ffmpeg",
+                        "local_transcriber.gigaam.engine.normalize_and_find_silences",
                         side_effect=convert,
                     ),
                     patch(
-                        "local_transcriber.gigaam.engine._duration", return_value=999.0
+                        "local_transcriber.gigaam.audio._duration", return_value=999.0
                     ),
                     patch(
-                        "local_transcriber.gigaam.engine.find_silences", return_value=[]
+                        "local_transcriber.gigaam.audio.find_silences",
+                        side_effect=AssertionError("unexpected second ffmpeg pass"),
                     ),
                 ):
                     result = engine.transcribe_result(self.root / "synthetic.wav")
@@ -515,6 +556,36 @@ class BatchTranscriptionTest(unittest.TestCase):
                 ),
             ],
         )
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_real_onepass_keeps_legacy_early_pause_and_all_samples(self):
+        source = self.root / "early-pause.wav"
+        pcm = np.full(40 * SAMPLE_RATE, 2000, dtype=np.int16)
+        pcm[4 * SAMPLE_RATE : 6 * SAMPLE_RATE] = 0
+        write_wav(source, pcm)
+        engine = object.__new__(GigaAMEngine)
+        engine.transcribe_wave = Mock(side_effect=lambda audio: f"samples-{len(audio)}")
+        with (
+            patch(
+                "local_transcriber.gigaam.audio.find_silences",
+                side_effect=AssertionError("unexpected second ffmpeg pass"),
+            ),
+            patch(
+                "local_transcriber.gigaam.audio._duration",
+                side_effect=AssertionError("unexpected duration probe"),
+            ),
+        ):
+            result = engine.transcribe_result(source)
+        self.assertEqual(result.duration_seconds, 40.0)
+        self.assertEqual(
+            [(segment["start"], segment["end"]) for segment in result.raw_segments],
+            [(0.0, 5.0), (5.0, 29.0), (29.0, 40.0)],
+        )
+        # The production planner must not become the opt-in near-target planner.
+        actual = np.concatenate(
+            [call.args[0] for call in engine.transcribe_wave.call_args_list]
+        )
+        np.testing.assert_array_equal(actual, pcm.astype(np.float32) / 32768.0)
 
 
 if __name__ == "__main__":

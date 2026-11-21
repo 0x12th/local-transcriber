@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, cast
-from unittest.mock import patch
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, patch
 
 from local_transcriber import speakers_cli
 
@@ -16,6 +18,14 @@ class SpeakerProcessingTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        self.whisper = SimpleNamespace(
+            load_model=Mock(), timing=SimpleNamespace(dtw=Mock(return_value="aligned"))
+        )
+        self.torch = SimpleNamespace(mps=SimpleNamespace(empty_cache=Mock()))
+        self.enterContext(patch.dict(sys.modules, {
+            "torch": self.torch, "whisper": self.whisper,
+            "whisper.timing": self.whisper.timing,
+        }))
         self.wav = Path(temporary.name) / "audio.wav"
         self.model = Path(temporary.name) / "model.gguf"
         self.executable = Path(temporary.name) / "nemo-speech"
@@ -154,9 +164,7 @@ class SpeakerProcessingTest(unittest.TestCase):
         self.assertIsNone(json.loads(payload)[0]["speaker"])
 
     def test_whisper_uses_named_model_word_timestamps_and_prompt(self) -> None:
-        import whisper
-
-        with patch.object(whisper, "load_model") as load:
+        with patch.object(self.whisper, "load_model") as load:
             load.return_value.transcribe.return_value = {"segments": []}
             result = speakers_cli._transcribe(
                 self.wav, "turbo", "cpu", "en", "Names and terms"
@@ -170,9 +178,6 @@ class SpeakerProcessingTest(unittest.TestCase):
         )
 
     def test_mps_alignment_moves_dtw_input_to_cpu(self) -> None:
-        import torch
-        import whisper
-        import whisper.timing
 
         class Alignment:
             def cpu(self):
@@ -180,14 +185,14 @@ class SpeakerProcessingTest(unittest.TestCase):
 
         def transcribe(*args, **kwargs):
             self.assertEqual(
-                whisper.timing.dtw(cast(torch.Tensor, Alignment())), "aligned"
+                self.whisper.timing.dtw(Alignment()), "aligned"
             )
             return {"segments": []}
 
         with (
-            patch.object(whisper, "load_model") as load,
-            patch.object(whisper.timing, "dtw", return_value="aligned") as dtw,
-            patch.object(torch.mps, "empty_cache") as empty_cache,
+            patch.object(self.whisper, "load_model") as load,
+            patch.object(self.whisper.timing, "dtw", return_value="aligned") as dtw,
+            patch.object(self.torch.mps, "empty_cache") as empty_cache,
         ):
             load.return_value.transcribe.side_effect = transcribe
             speakers_cli._transcribe(self.wav, "turbo", "mps", None)

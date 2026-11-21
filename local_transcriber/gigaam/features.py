@@ -70,10 +70,9 @@ class Features:
         frame_count = max(0, (len(audio) - self.n_fft) // self.hop_length + 1)
         if frame_count == 0:
             return np.empty((1, self.n_mels, 0), dtype=np.float32)
-        indices = np.arange(self.n_fft)[np.newaxis, :] + self.hop_length * np.arange(
-            frame_count
-        )[:, np.newaxis]
-        frames = (audio[indices] * self.window[np.newaxis, :]).astype(np.float32)
+        # A strided view avoids an int64 index matrix and a gathered audio copy.
+        windows = np.lib.stride_tricks.sliding_window_view(audio, self.n_fft)
+        frames = windows[:: self.hop_length] * self.window[np.newaxis, :]
         spectrum = (
             np.abs(np.fft.rfft(frames, n=self.n_fft, axis=1)) ** 2
         ).astype(np.float32)

@@ -18,6 +18,7 @@ class DiarizeCliTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        self.enterContext(patch.object(cli, "choose_device", return_value="cpu"))
         self.root = Path(temporary.name)
         self.source = self.root / "recording.wav"
         self.source.write_bytes(b"fixture (decoder mocked)")
@@ -38,7 +39,8 @@ class DiarizeCliTest(unittest.TestCase):
         ]
 
     def args(self, *extra: str) -> list[str]:
-        return [str(self.source), "--diarize", "--device", "cpu",
+        return [str(self.source), "--diarize", "--whisper-backend", "torch",
+                "--device", "cpu",
                 "--out-dir", str(self.out_dir), *extra]
 
     def invoke(self, *extra: str, failure: Exception | None = None):
@@ -161,7 +163,8 @@ class DiarizeCliTest(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             cli.main([
-                str(self.source), "--device", "cpu", "--out-dir", str(self.out_dir),
+                str(self.source), "--whisper-backend", "torch", "--device", "cpu",
+                "--out-dir", str(self.out_dir),
             ])
         installed.assert_not_called()
         decode.assert_not_called()
