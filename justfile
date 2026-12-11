@@ -32,7 +32,7 @@ build *args:
 setup engine="whisper-mlx" *args:
     shift; env -u VIRTUAL_ENV uv sync --locked --extra '{{engine}}' --no-default-groups "$@"
 
-# Explicitly install the pinned GigaAM model (may use network).
+# Explicitly install the pinned GigaAM v4 E2E RNN-T ONNX model (~247 MB; may use network).
 install-gigaam *args:
     env -u VIRTUAL_ENV .venv/bin/local-transcriber-model install gigaam "$@"
 
@@ -48,6 +48,6 @@ transcribe +args:
 install-nemotron *args:
     env -u VIRTUAL_ENV .venv/bin/local-transcriber-model install nemotron "$@"
 
-# Transcribe Russian audio with GigaAM on CPU, without environment/model setup.
+# Transcribe Russian audio on CPU using installed GigaAM v4 by default; no setup or download.
 gigaam +args:
     env -u VIRTUAL_ENV .venv/bin/local-transcriber --engine gigaam --language ru --device cpu "$@"

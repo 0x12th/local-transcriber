@@ -36,7 +36,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## GigaAM model artifact
+## GigaAM v4 model artifact
+
+The default `gigaam` installer downloads the community export
+[`guest363/gigaam-v4-e2e-rnnt-int8-onnx`](https://huggingface.co/guest363/gigaam-v4-e2e-rnnt-int8-onnx/tree/b325c09e4b92368930db3f7ae9948fde45fa5572)
+at revision `b325c09e4b92368930db3f7ae9948fde45fa5572`. The export was prepared
+for Podtekst from the official [`ai-sage/GigaAM-v4` RNN-T weights](https://huggingface.co/ai-sage/GigaAM-v4/tree/rnnt),
+retaining only the E2E head, with an INT8 encoder and FP32 advance graph.
+This is a community ONNX conversion, not an official ONNX release. The model
+files are downloaded separately and are not bundled with local-transcriber.
+The export includes the [MIT license (Copyright © 2026 Giga)](https://huggingface.co/guest363/gigaam-v4-e2e-rnnt-int8-onnx/blob/b325c09e4b92368930db3f7ae9948fde45fa5572/LICENSE);
+the [official RNN-T weights include the same MIT terms](https://huggingface.co/ai-sage/GigaAM-v4/blob/rnnt/LICENSE).
+
+## GigaAM v3 model artifact
 
 The supported `v3_e2e_rnnt` ONNX int8 bundle is a converted and quantized form
 of the GigaAM v3 model created by the GigaChat Team. The upstream model and the

@@ -70,15 +70,16 @@ from local_transcriber.transcript import TranscriptResult
 
 assert not {"torch", "whisper"} & sys.modules.keys()
 with (
-    patch("local_transcriber.gigaam.GigaAMEngine") as engine_type,
+    patch("local_transcriber.gigaam.open_engine") as open_engine,
     patch(
         "socket.create_connection",
         side_effect=AssertionError("network must not be used"),
     ) as network,
 ):
-    engine_type.return_value.model_dir = Path("/model")
-    engine_type.return_value.model_identity = None
-    engine_type.return_value.transcribe_result.return_value = TranscriptResult(
+    open_engine.return_value.model_dir = Path("/model")
+    open_engine.return_value.model_identity = None
+    open_engine.return_value.profile = "v4_e2e_rnnt"
+    open_engine.return_value.transcribe_result.return_value = TranscriptResult(
         [], "ru", 0.0
     )
     cli.transcribe_gigaam(Path("audio.wav"), Path("/model"))

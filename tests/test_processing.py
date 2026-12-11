@@ -476,23 +476,27 @@ class EngineDispatchTest(unittest.TestCase):
         raw = TranscriptResult(
             [{"start": 0.0, "end": 24.0, "text": "speech"}], "ru", 30.125
         )
-        engine_type = Mock()
-        fake_gigaam = SimpleNamespace(
-            GigaAMEngine=engine_type, MODEL_NAME="v3_e2e_rnnt",
-        )
+        open_engine = Mock()
+        fake_gigaam = SimpleNamespace(open_engine=open_engine)
         with patch.dict(sys.modules, {"local_transcriber.gigaam": fake_gigaam}):
-            engine = engine_type.return_value
+            engine = open_engine.return_value
             engine.model_dir = self.root / "model"
+            engine.profile = "v4_e2e_rnnt"
+            engine.model_identity = {
+                "profile": engine.profile, "verification": "pinned",
+            }
             engine.transcribe_result.return_value = raw
             segments, result, model_dir, profile = cli.transcribe_gigaam(
                 self.source, None
             )
+        open_engine.assert_called_once_with(None)
         engine.transcribe_result.assert_called_once_with(self.source)
+        self.assertEqual(result["model_identity"], engine.model_identity)
         self.assertEqual(result["duration_seconds"], 30.125)
         self.assertEqual(result["segments"], raw.raw_segments)
         self.assertEqual(segments[0].raw_indices, (0,))
         self.assertEqual(model_dir, self.root / "model")
-        self.assertEqual(profile, "v3_e2e_rnnt")
+        self.assertEqual(profile, "v4_e2e_rnnt")
 
     def test_whisper_prompt_and_cuda_options_remain_unchanged(self) -> None:
         load_model = Mock()
@@ -519,7 +523,7 @@ class EngineDispatchTest(unittest.TestCase):
             with (
                 self.subTest(error=error),
                 patch.dict(sys.modules, {"local_transcriber.gigaam": SimpleNamespace(
-                    GigaAMEngine=Mock(side_effect=error), MODEL_NAME="v3_e2e_rnnt",
+                    open_engine=Mock(side_effect=error),
                 )}),
                 self.assertRaisesRegex(
                     ValueError, "uv sync --locked --extra gigaam"

@@ -78,7 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--gigaam-model-dir",
         type=Path,
         default=None,
-        help="GigaAM model directory; no model is downloaded during transcription.",
+        help=(
+            "Local GigaAM v4 or v3 model directory. With no override, uses the "
+            "managed v4 model from `just install-gigaam`. No downloads at runtime."
+        ),
     )
 
     parser.add_argument("--whisper-model", default="turbo")
@@ -236,9 +239,9 @@ def transcribe_gigaam(
     input_path: Path, model_dir: Path | None
 ) -> tuple[list[TranscriptSegment], dict[str, Any], Path, str]:
     try:
-        from local_transcriber.gigaam import MODEL_NAME, GigaAMEngine
+        from local_transcriber.gigaam import open_engine
 
-        engine = GigaAMEngine(model_dir=model_dir)
+        engine = open_engine(model_dir)
     except ImportError as error:
         raise ValueError(
             "GigaAM dependencies could not be imported; run "
@@ -252,7 +255,7 @@ def transcribe_gigaam(
         "duration_seconds": raw.duration_seconds,
         "model_identity": engine.model_identity,
     }
-    return build_segments(result), result, engine.model_dir, MODEL_NAME
+    return build_segments(result), result, engine.model_dir, engine.profile
 
 
 def processing_policy(args: argparse.Namespace) -> ProcessingPolicy:
@@ -398,7 +401,7 @@ def main(argv: list[str] | None = None) -> None:
     gigaam_profile: str | None = None
     try:
         if args.engine == "gigaam":
-            print("Transcribing with GigaAM v3 (ONNX, CPU)...")
+            print("Transcribing with GigaAM (ONNX, CPU)...")
             _, result, gigaam_model_dir, gigaam_profile = transcribe_gigaam(
                 input_path, args.gigaam_model_dir
             )

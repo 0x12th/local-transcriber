@@ -17,6 +17,7 @@ from unittest.mock import patch
 import yaml
 
 from local_transcriber import models_cli
+from local_transcriber.models import gigaam_v4
 from local_transcriber.models import installer as mi
 from local_transcriber.models import validation as mv
 from tests.test_model_installer import FakeResponse, archive_bytes, member
@@ -94,19 +95,18 @@ main(sys.argv[1:])
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from local_transcriber.models import installer as mi, validation as mv
+from local_transcriber.models import gigaam_v4
 from local_transcriber.models_cli import main
 from tests.test_model_validation import FakeRuntime, fresh_ort_import
 missing = sys.argv[1] == 'missing'
 runtime = FakeRuntime()
-metadata = mv.ModelMetadata(Path('/synthetic-model'), (), 'pinned', True, ())
 with (
     fresh_ort_import(runtime, missing=missing) as observed,
-    patch.object(mi, 'install_model', return_value=mi.InstallResult(
-        metadata.model_dir, metadata, True
+    patch.object(gigaam_v4, 'install_model', return_value=gigaam_v4.InstallResult(
+        Path('/synthetic-model'), True
     )) as install,
-    patch.object(mi, 'urlopen', side_effect=AssertionError('No download')),
-    patch.object(mv, 'load_model_directory',
+    patch.object(gigaam_v4, 'urlopen', side_effect=AssertionError('No download')),
+    patch.object(gigaam_v4, 'load_model_directory',
                  side_effect=AssertionError('Duplicate model loading')),
 ):
     try:
@@ -248,7 +248,6 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
         # without resolving env/legacy paths or loading another model itself.
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory).resolve() / "actual-model"
-            metadata = mv.ModelMetadata(target, (), "pinned", True, ())
             targets = (([], None), (["--model-dir", "~/my model"], Path("~/my model")))
             for options, expected in targets:
                 for already_installed in (False, True):
@@ -256,10 +255,10 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
                         self.subTest(options=options, already=already_installed),
                         patch.dict(os.environ, {"GIGAAM_MODEL_DIR": "/ignored-env"}),
                         patch.object(
-                            mi,
+                            gigaam_v4,
                             "install_model",
-                            return_value=mi.InstallResult(
-                                target, metadata, already_installed
+                            return_value=gigaam_v4.InstallResult(
+                                target, already_installed
                             ),
                         ) as install,
                         patch.object(
@@ -268,7 +267,7 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
                             side_effect=AssertionError("ASR resolver used"),
                         ),
                         patch.object(
-                            mv,
+                            gigaam_v4,
                             "load_model_directory",
                             side_effect=AssertionError("Duplicate loading"),
                         ),
@@ -276,7 +275,7 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
                         code, out, err = self.invoke("install", "gigaam", *options)
                         self.assertEqual((code, err), (0, ""))
                         self.assertIn(str(target), out)
-                        self.assertIn("Profile: v3_e2e_rnnt; verification: pinned", out)
+                        self.assertIn("Profile: v4_e2e_rnnt; verification: pinned", out)
                         self.assertIn(
                             "Already installed:" if already_installed else "Installed:",
                             out,
@@ -296,7 +295,7 @@ assert os.environ['ORT_DISABLE_TELEMETRY'] == '0'
             with (
                 self.subTest(error=error),
                 patch.object(models_cli.importlib, "import_module", side_effect=error),
-                patch.object(mi, "install_model") as install,
+                patch.object(gigaam_v4, "install_model") as install,
             ):
                 code, out, err = self.invoke("install", "gigaam")
                 self.assertEqual((code, out), (1, ""))
@@ -318,11 +317,10 @@ class Guard(MetaPathFinder):
         }):
             raise AssertionError('Unexpected engine import: ' + fullname)
 sys.meta_path.insert(0, Guard())
-from local_transcriber.models import installer as mi, validation as mv
+from local_transcriber.models import gigaam_v4
 from local_transcriber.models_cli import main
-metadata = mv.ModelMetadata(Path('/synthetic-model'), (), 'pinned', False, ())
-with patch.object(mi, 'install_model', return_value=mi.InstallResult(
-    metadata.model_dir, metadata, True
+with patch.object(gigaam_v4, 'install_model', return_value=gigaam_v4.InstallResult(
+    Path('/synthetic-model'), True
 )) as install:
     main(['install', 'gigaam'])
 install.assert_called_once_with(None)
@@ -372,7 +370,7 @@ install.assert_called_once_with(None)
             with (
                 self.subTest(reason=reason),
                 patch.object(
-                    mi, "install_model", side_effect=mi.ModelInstallError(reason)
+                    gigaam_v4, "install_model", side_effect=mi.ModelInstallError(reason)
                 ) as install,
             ):
                 code, out, err = self.invoke(
@@ -410,7 +408,7 @@ install.assert_called_once_with(None)
             ) as transport,
         ):
             target = Path(directory).resolve() / "installed"
-            args = ("install", "gigaam", "--model-dir", str(target))
+            args = ("install", "gigaam-v3", "--model-dir", str(target))
             code, out, err = self.invoke(*args)
             self.assertEqual((code, err), (0, ""))
             self.assertIn(f"Installed: {target}", out)
@@ -450,7 +448,7 @@ install.assert_called_once_with(None)
             (target / "v3_e2e_rnnt.yaml").write_text(yaml.safe_dump(CONFIG))
             before = {p.name: p.read_bytes() for p in target.iterdir()}
             code, out, err = self.invoke(
-                "install", "gigaam", "--model-dir", str(target)
+                "install", "gigaam-v3", "--model-dir", str(target)
             )
             self.assertEqual((code, out), (1, ""))
             self.assertIn(

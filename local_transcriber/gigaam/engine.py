@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import tempfile
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -49,7 +51,70 @@ def find_model_dir(explicit: Path | None = None) -> Path:
     return resolve_model_dir(explicit)
 
 
-class GigaAMEngine:
+class ChunkedEngine(ABC):
+    model_dir: Path
+    model_identity: dict[str, Any]
+    profile: str
+
+    @abstractmethod
+    def transcribe_wave(self, wav: np.ndarray) -> str: ...
+
+    def transcribe(self, input_path: Path) -> list[GigaAMSegment]:
+        """Compatibility API for callers that only need speech chunks."""
+        result = self.transcribe_result(input_path)
+        return [GigaAMSegment(**segment) for segment in result.raw_segments]
+
+    def transcribe_result(self, input_path: Path) -> TranscriptResult:
+        """Return speech chunks and the full normalized WAV duration."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wav_path = root / "input.wav"
+            silences = normalize_and_find_silences(
+                input_path,
+                wav_path,
+                sample_rate=SAMPLE_RATE,
+                silence_db=SILENCE_DB,
+                silence_min_seconds=SILENCE_MIN,
+                audio_stream="auto",
+                reset_timestamps=True,
+            )
+            total_samples = _wav_frame_count(wav_path)
+            silence_samples = (
+                []
+                if total_samples <= MAX_CHUNK_SAMPLES
+                else [round(point * SAMPLE_RATE) for point in silences]
+            )
+            bounds = chunk_sample_bounds(total_samples, silence_samples)
+            segments: list[GigaAMSegment] = []
+            for start_sample, end_sample in bounds:
+                if end_sample <= start_sample:
+                    continue
+                text = self.transcribe_wave(
+                    _read_wav(wav_path, start_sample, end_sample)
+                ).strip()
+                if text:
+                    segments.append(
+                        GigaAMSegment(
+                            start=start_sample / SAMPLE_RATE,
+                            end=end_sample / SAMPLE_RATE,
+                            text=text,
+                        )
+                    )
+            return TranscriptResult(
+                raw_segments=[
+                    {"start": item.start, "end": item.end, "text": item.text}
+                    for item in segments
+                ],
+                language="ru",
+                duration_seconds=total_samples / SAMPLE_RATE,
+            )
+
+
+class GigaAMEngine(ChunkedEngine):
+    """Legacy v3 decoder, retained for explicitly selected v3 bundles."""
+
+    profile = MODEL_NAME
+
     def __init__(
         self, model_dir: Path | None = None, threads: int = 0,
         *, loaded_model: LoadedModel | None = None,
@@ -121,53 +186,3 @@ class GigaAMEngine:
                 # Every emission advances predictor state, even for a repeated ID.
                 cached = None
         return hypothesis
-
-    def transcribe(self, input_path: Path) -> list[GigaAMSegment]:
-        """Compatibility API for callers that only need speech chunks."""
-        result = self.transcribe_result(input_path)
-        return [GigaAMSegment(**segment) for segment in result.raw_segments]
-
-    def transcribe_result(self, input_path: Path) -> TranscriptResult:
-        """Return speech chunks and the full normalized WAV duration."""
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            wav_path = root / "input.wav"
-            silences = normalize_and_find_silences(
-                input_path,
-                wav_path,
-                sample_rate=SAMPLE_RATE,
-                silence_db=SILENCE_DB,
-                silence_min_seconds=SILENCE_MIN,
-                audio_stream="auto",
-                reset_timestamps=True,
-            )
-            total_samples = _wav_frame_count(wav_path)
-            silence_samples = (
-                []
-                if total_samples <= MAX_CHUNK_SAMPLES
-                else [round(point * SAMPLE_RATE) for point in silences]
-            )
-            bounds = chunk_sample_bounds(total_samples, silence_samples)
-            segments: list[GigaAMSegment] = []
-            for start_sample, end_sample in bounds:
-                if end_sample <= start_sample:
-                    continue
-                text = self.transcribe_wave(
-                    _read_wav(wav_path, start_sample, end_sample)
-                ).strip()
-                if text:
-                    segments.append(
-                        GigaAMSegment(
-                            start=start_sample / SAMPLE_RATE,
-                            end=end_sample / SAMPLE_RATE,
-                            text=text,
-                        )
-                    )
-            return TranscriptResult(
-                raw_segments=[
-                    {"start": item.start, "end": item.end, "text": item.text}
-                    for item in segments
-                ],
-                language="ru",
-                duration_seconds=total_samples / SAMPLE_RATE,
-            )

@@ -16,7 +16,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     install = commands.add_parser("install", help="Install the fixed, pinned bundle.")
-    install.add_argument("model", choices=("gigaam", "nemotron", "whisper-mlx"))
+    install.add_argument(
+        "model", choices=("gigaam", "gigaam-v3", "nemotron", "whisper-mlx"),
+        help="gigaam installs v4; gigaam-v3 installs the legacy model",
+    )
     install.add_argument(
         "--from-model-dir",
         type=Path,
@@ -82,7 +85,7 @@ def main(argv: list[str] | None = None) -> None:
         disable_ort_telemetry()
         for module in ("numpy", "onnxruntime", "sentencepiece", "yaml"):
             importlib.import_module(module)
-        from local_transcriber.models import installer as model_installer
+        from local_transcriber.models.installer import ModelInstallError
     except (ImportError, OSError) as error:
         parser.exit(
             1,
@@ -92,14 +95,24 @@ def main(argv: list[str] | None = None) -> None:
         )
 
     try:
-        result = model_installer.install_model(args.model_dir)
-    except model_installer.ModelInstallError as error:
+        if args.model == "gigaam":
+            from local_transcriber.models import gigaam_v4
+
+            v4 = gigaam_v4.install_model(args.model_dir)
+            model_dir, already_installed = v4.model_dir, v4.already_installed
+            identity = gigaam_v4.model_identity(model_dir)
+        else:
+            from local_transcriber.models.installer import install_model
+
+            v3 = install_model(args.model_dir)
+            model_dir, already_installed = v3.model_dir, v3.already_installed
+            identity = v3.metadata.model_identity()
+    except ModelInstallError as error:
         parser.exit(1, f"local-transcriber-model: {error}\n")
 
-    identity = result.metadata.model_identity()
-    status = "Already installed" if result.already_installed else "Installed"
+    status = "Already installed" if already_installed else "Installed"
     print(
-        f"{status}: {result.model_dir}\n"
+        f"{status}: {model_dir}\n"
         f"Profile: {identity['profile']}; verification: {identity['verification']}"
     )
 

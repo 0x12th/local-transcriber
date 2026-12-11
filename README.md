@@ -35,7 +35,8 @@ models. `just dev` keeps **MLX + GigaAM + development tools, without Torch**.
 A bare package installation has no ASR dependencies. See [legacy Torch](#legacy-torch-cpuwindows)
 for other platforms or Whisper models.
 
-**GigaAM** — Russian-only, CPU-only. Install its model once (~214 MB):
+**GigaAM** — Russian-only, CPU-only. Install the default
+[GigaAM v4 model](#gigaam-model-and-managed-cache) once (~247 MB):
 
 ```bash
 just setup gigaam                 # GigaAM only, no MLX/Whisper/Torch
@@ -183,17 +184,51 @@ just transcribe "recording.m4a" --diarize --debug
 just transcribe --help
 ```
 
-For a custom GigaAM model location:
+## GigaAM model and managed cache
+
+`just install-gigaam` runs `.venv/bin/local-transcriber-model install gigaam`.
+It downloads the pinned [GigaAM v4 E2E RNN-T ONNX bundle](THIRD_PARTY_NOTICES.md#gigaam-v4-model-artifact),
+with an INT8 encoder, FP32 advance graph, and SentencePiece tokenizer
+(246,893,149 bytes total, ~247 MB). The pinned files are checked against sizes
+and SHA-256 digests compiled into the application before loading. A new install
+is staged and published atomically without replacing an existing target.
+Reinstalling the exact pinned model revalidates it without downloading or
+replacing files.
+
+Without `--model-dir`, the v4 installer uses
+`${XDG_CACHE_HOME:-~/.cache}/local-transcriber/models/gigaam-v4-e2e-rnnt-int8-v1`.
+Use the same `XDG_CACHE_HOME` for install and transcription. With neither
+`--gigaam-model-dir` nor `GIGAAM_MODEL_DIR` set, transcription uses only this v4
+cache. If it is missing, transcription fails and tells you to run
+`just install-gigaam`. Transcription does not download a model, fall back to v3,
+or discover a legacy model under `~/.giga`.
+
+For a custom v4 install, use a target that does not exist yet; do not pre-create
+an empty directory. Pass the same directory to transcription:
 
 ```bash
-just install-gigaam --model-dir "models/gigaam"
-just gigaam "recording.m4a" --gigaam-model-dir "models/gigaam"
+just install-gigaam --model-dir "models/gigaam-v4"
+just gigaam "recording.m4a" --gigaam-model-dir "models/gigaam-v4"
 ```
 
-Use an absent target for a new installation; do not pre-create an empty folder.
-Reinstalling the exact pinned model revalidates it without downloading or replacing
-files. Existing different files are not overwritten. Without a custom path, the
-installer uses the managed model cache.
+`--gigaam-model-dir` takes precedence over `GIGAAM_MODEL_DIR`. Either can select
+a supported v4 or compatible v3 folder. Keep v3 and v4 files in separate
+folders: an invalid or mixed selection is an error, not a reason to try
+another location. `GIGAAM_MODEL_DIR` does not set the install target.
+
+Installing v4 does not modify an existing v3 directory. To keep using one, pass
+its path explicitly. If you need a fresh copy of the pinned v3 bundle, install
+it to a separate directory:
+
+```bash
+.venv/bin/local-transcriber-model install gigaam-v3 --model-dir "models/gigaam-v3"
+just gigaam "recording.m4a" --gigaam-model-dir "models/gigaam-v3"
+```
+
+Both GigaAM versions still run on CPU with `--language ru` and return approximate
+chunk timestamps of up to 24 seconds, not word timestamps. GigaAM does not
+support `--diarize`; the default Whisper engine and its `--diarize` workflow
+are unchanged.
 
 ## Privacy and limitations
 

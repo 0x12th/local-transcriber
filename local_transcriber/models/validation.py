@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -310,7 +311,7 @@ def _check_manifest(path: Path, files: tuple[FileSpec, ...], pinned: bool) -> bo
 
 
 def _check_tensors(
-    nodes: list[Any], expected: tuple[TensorSpec, ...], label: str
+    nodes: Sequence[Any], expected: tuple[TensorSpec, ...], label: str
 ) -> None:
     by_name = {node.name: node for node in nodes}
     if len(by_name) != len(nodes) or set(by_name) != {t.name for t in expected}:

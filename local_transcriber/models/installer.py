@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.request import urlopen
@@ -277,14 +278,15 @@ def _validate(path: Path) -> mv.ModelMetadata:
     return metadata
 
 
-def install_model(target: Path | None = None) -> InstallResult:
-    """Install into explicit target or managed cache, ignoring runtime env/legacy.
+def _install_directory[T](
+    requested: Path,
+    validate: Callable[[Path], T],
+    stage: Callable[[Path, Path], T],
+) -> tuple[Path, T, bool]:
+    """Validate an existing target or stage and publish without replacing it.
 
-    Returns metadata only; temporary runtime ownership ends before writing the
-    manifest or publishing. Existing exact pinned targets are read-only successes.
-    Any other existing target (including an empty directory/symlink) is preserved.
-    Errors, including cleanup errors after publication, raise ModelInstallError;
-    after such an error inspect the target before retrying. No force mode exists.
+    The stage callback owns validation and must release runtime references before
+    returning. The result is (resolved path, validation result, already installed).
     """
     workspace = None
     workspace_identity = None
@@ -294,9 +296,7 @@ def install_model(target: Path | None = None) -> InstallResult:
     failure = None
     cleanup_errors = []
     try:
-        requested = (
-            target if target is not None else mv.managed_cache_dir()
-        ).expanduser()
+        requested = requested.expanduser()
         # Resolve parents, not the final component: do not follow a target symlink.
         target = requested.parent.resolve() / requested.name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -316,7 +316,7 @@ def install_model(target: Path | None = None) -> InstallResult:
             try:
                 if not stat.S_ISDIR(target_info.st_mode):
                     raise ModelInstallError("Target is not a regular directory")
-                metadata = _validate(target)
+                metadata = validate(target)
                 if _identity(target) != (target_info.st_dev, target_info.st_ino):
                     raise ModelInstallError("Target changed during validation")
             except (mv.ModelValidationError, ModelInstallError) as error:
@@ -324,29 +324,17 @@ def install_model(target: Path | None = None) -> InstallResult:
                     f"Existing target preserved; choose an absent target path: "
                     f"{target}: {error}"
                 ) from None
-            result = InstallResult(target, metadata, True)
+            result = (target, metadata, True)
         else:
-            spec = mv.BUNDLE
             workspace = Path(
                 tempfile.mkdtemp(prefix=f".{target.name}.install-", dir=target.parent)
             )
             workspace_identity = _identity(workspace)
             staging = workspace / "model"
             staging.mkdir()
-            archive = workspace / "archive.tar.gz"
-            _download(archive, spec)
-            _unpack(archive, workspace / "archive.tar", staging, spec)
-            metadata = _validate(staging)
-            manifest = metadata.install_manifest()
-            with (staging / mv.MANIFEST_NAME).open("x", encoding="utf-8") as output:
-                json.dump(manifest, output, ensure_ascii=False, indent=2)
-                output.write("\n")
+            metadata = stage(workspace, staging)
             _publish_no_replace(staging, target)
-            result = InstallResult(
-                target,
-                replace(metadata, model_dir=target, manifest_integrity=True),
-                False,
-            )
+            result = (target, metadata, False)
     except Exception as error:
         failure = f"GigaAM installation failed: {error}"
     finally:
@@ -370,3 +358,25 @@ def install_model(target: Path | None = None) -> InstallResult:
         raise ModelInstallError("; ".join(filter(None, [failure, *cleanup_errors])))
     assert result is not None
     return result
+
+
+def _stage_v3(workspace: Path, staging: Path) -> mv.ModelMetadata:
+    spec = mv.BUNDLE
+    archive = workspace / "archive.tar.gz"
+    _download(archive, spec)
+    _unpack(archive, workspace / "archive.tar", staging, spec)
+    metadata = _validate(staging)
+    with (staging / mv.MANIFEST_NAME).open("x", encoding="utf-8") as output:
+        json.dump(metadata.install_manifest(), output, ensure_ascii=False, indent=2)
+        output.write("\n")
+    return metadata
+
+
+def install_model(target: Path | None = None) -> InstallResult:
+    """Install or revalidate the legacy pinned v3 bundle without replacing files."""
+    path, metadata, already_installed = _install_directory(
+        target if target is not None else mv.managed_cache_dir(), _validate, _stage_v3
+    )
+    if not already_installed:
+        metadata = replace(metadata, model_dir=path, manifest_integrity=True)
+    return InstallResult(path, metadata, already_installed)
