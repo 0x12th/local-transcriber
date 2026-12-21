@@ -43,7 +43,7 @@ class DiarizeCliTest(unittest.TestCase):
                 "--device", "cpu",
                 "--out-dir", str(self.out_dir), *extra]
 
-    def invoke(self, *extra: str, failure: Exception | None = None):
+    def invoke(self, *extra: str, failure: BaseException | None = None):
         stdout, stderr = io.StringIO(), io.StringIO()
         with (
             patch("local_transcriber.models.nemotron.installed_nemotron",
@@ -73,7 +73,7 @@ class DiarizeCliTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual({path.name for path in runs[0].iterdir()}, {
             "transcript.md", "transcript_timestamps.md", "transcript_speakers.md",
-            "transcript.json",
+            "transcript.json", "transcript_asr.json",
         })
         return runs[0]
 
@@ -112,6 +112,32 @@ class DiarizeCliTest(unittest.TestCase):
         ])
         self.assertNotIn("raw_segments", data)
         self.assertNotIn("view_raw_indices", data)
+        checkpoint = json.loads((run / "transcript_asr.json").read_text())
+        self.assertEqual(checkpoint["engine"], data["engine"])
+        self.assertEqual(checkpoint["initial_prompt"], data["initial_prompt"])
+        self.assertEqual(checkpoint["started_at"], data["started_at"])
+        self.assertEqual(checkpoint["segments"], [
+            {"start": 0.0, "end": 2.0, "text": "Hello world!"},
+        ])
+        self.assertNotIn("raw_segments", checkpoint)
+        self.assertNotIn("diarization_status", checkpoint)
+
+    def test_interrupt_during_diarization_retains_completed_asr(self) -> None:
+        with self.assertRaises(KeyboardInterrupt):
+            self.invoke("--debug", failure=KeyboardInterrupt())
+        run = next((self.out_dir / self.source.stem).iterdir())
+        self.assertEqual({path.name for path in run.iterdir()}, {
+            "transcript.md", "transcript_timestamps.md", "transcript_asr.json",
+        })
+        data = json.loads((run / "transcript_asr.json").read_text())
+        self.assertEqual(data["duration_seconds"], 2.0)
+        self.assertEqual(data["raw_segments"], self.segments)
+        self.assertEqual(data["segments"], [
+            {"start": 0.0, "end": 2.0, "text": "Hello world!"},
+        ])
+        self.assertNotIn("diarization_status", data)
+        self.assertEqual((run / "transcript.md").read_text(),
+                         "# Transcript\n\nHello world!\n")
 
     def test_processing_flags_apply_to_plain_markdown(self) -> None:
         code, _, _, _, _, _ = self.invoke("--min-segment-seconds", "1.5")

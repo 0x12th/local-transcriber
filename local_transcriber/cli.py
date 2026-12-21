@@ -18,6 +18,7 @@ from local_transcriber.outputs import (
 from local_transcriber.outputs import (
     output_paths,
     serialize_outputs,
+    serialize_transcript,
 )
 from local_transcriber.outputs import write_outputs as write_serialized_outputs
 from local_transcriber.transcript import (
@@ -441,13 +442,24 @@ def main(argv: list[str] | None = None) -> None:
                         input_path, args, initial_prompt, device, started_at,
                         model_identity=result.get("model_identity"),
                     )
+                    checkpoint = serialize_outputs(
+                        raw, view, metadata, debug=args.debug,
+                    )
+                    # Publish completed ASR before the optional speaker stage.
+                    speakers_cli._write_run(run_dir, {
+                        "transcript.md": checkpoint.markdown,
+                        "transcript_timestamps.md": checkpoint.timestamped_markdown,
+                        "transcript_asr.json": checkpoint.transcript_json,
+                    })
+                    del checkpoint
+                    print(f"ASR saved: {run_dir / 'transcript_asr.json'}", flush=True)
                     assert nemotron is not None
                     speaker_md, turns_json, diarization_error = (
                         speakers_cli.diarize_transcript(
                             wav, duration, raw.raw_segments, *nemotron
                         )
                     )
-                    original = serialize_outputs(
+                    speaker_json = serialize_transcript(
                         raw, view, metadata, speaker_turns=json.loads(turns_json),
                         debug=args.debug,
                         diarization_status=(
@@ -455,10 +467,8 @@ def main(argv: list[str] | None = None) -> None:
                         ),
                     )
                     speakers_cli._write_run(run_dir, {
-                        "transcript.md": original.markdown,
-                        "transcript_timestamps.md": original.timestamped_markdown,
                         "transcript_speakers.md": speaker_md,
-                        "transcript.json": original.transcript_json,
+                        "transcript.json": speaker_json,
                     })
                 print(f"Done: {run_dir / 'transcript.md'}")
                 print(f"Done: {run_dir / 'transcript_timestamps.md'}")
