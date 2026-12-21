@@ -108,6 +108,15 @@ class MlxCliTest(unittest.TestCase):
         def diarize(executable, model, wav, duration, device, timeout):
             self.events.append("diarize")
             self.assertEqual(wav.read_bytes(), b"normalized fixture")
+            run = next((self.out_dir / self.source.stem).iterdir())
+            checkpoint = json.loads((run / "transcript_asr.json").read_text())
+            self.assertEqual(checkpoint["whisper_backend"], "mlx")
+            self.assertEqual(checkpoint["model_identity"]["manifest_sha256"],
+                             self.identity["manifest_sha256"])
+            self.assertNotIn("diarization_status", checkpoint)
+            self.assertTrue((run / "transcript.md").is_file())
+            self.assertTrue((run / "transcript_timestamps.md").is_file())
+            self.assertFalse((run / "transcript.json").exists())
             if failure is not None:
                 raise failure
             return "", self.intervals
@@ -146,7 +155,7 @@ class MlxCliTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         names = {"transcript.md", "transcript_timestamps.md", "transcript.json"}
         if diarized:
-            names.add("transcript_speakers.md")
+            names.update(("transcript_speakers.md", "transcript_asr.json"))
         self.assertEqual({path.name for path in runs[0].iterdir()}, names)
         return runs[0]
 

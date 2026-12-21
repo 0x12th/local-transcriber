@@ -137,6 +137,7 @@ out/<recording>/<run>/
   transcript.md              # Plain transcript
   transcript_timestamps.md   # Transcript with timestamps
   transcript.json            # Metadata and compact segments
+  transcript_asr.json         # Only with --diarize: completed ASR before speakers
   transcript_speakers.md     # Only with --diarize: speaker-labeled view
 ```
 
@@ -150,6 +151,11 @@ speaker turns with an additional `speaker` field. Speaker numbers start at 1 in
 order of first assigned appearance; `null` means diarization could not assign
 that segment.
 `diarization_status` is `success` or `failed` for diarized runs only.
+With `--diarize`, both plain Markdown files and `transcript_asr.json` (the
+ordinary ASR schema, respecting `--debug`) are written before Nemotron starts.
+The final speaker Markdown and `transcript.json` appear after that stage.
+An interruption during diarization leaves the completed ASR available;
+these files are not an automatic resume mechanism or a power-loss guarantee.
 
 Add `--debug` to any transcription command to also include the previous detailed
 fields in the same JSON: `raw_segments` (including engine-specific metrics),
@@ -259,6 +265,26 @@ Measurements, rejected runtime candidates, and follow-up transfer notes are in
 [docs/AUDIO_OPTIMIZATION.md](docs/AUDIO_OPTIMIZATION.md). `benchmarks/gigaam.py` profiles an
 explicitly installed model and local audio without network calls; its JSON can
 contain private transcript data and should stay outside version control.
+For accuracy comparisons, use the same local audio excerpt and a human-reviewed
+UTF-8 reference transcript. Score the ordinary ASR JSON from Whisper/GigaAM and
+plain-text exports from external candidates (e.g. Parakeet/Core ML):
+
+```bash
+python benchmarks/score_asr.py reference.txt whisper/transcript.json \
+  gigaam/transcript.json parakeet.txt
+```
+
+For runs with speakers, use `transcript_asr.json` to avoid measuring effects of
+speaker assignment. The scorer reports exact normalized word and character error
+counts/rates (fractions, lower is better); case and punctuation are ignored,
+`ё` and `е` remain distinct, and CER excludes whitespace. No reference or
+hypothesis text is printed (file paths and aggregate scores are included).
+Evaluate technical terminology on a manually checked sample and compare latency,
+memory, long recordings, and word timestamps before adding a new ASR backend.
+[Voice Dictation](https://github.com/IlyasYOY/voice-dictation) is a useful candidate
+for testing Parakeet and its optional acoustic vocabulary rescoring; its dictation
+pipeline does not demonstrate long-recording or speaker-alignment compatibility.
+
 `just dev --offline` and `just build --offline` work with cached dependencies.
 
 Third-party code and model licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
